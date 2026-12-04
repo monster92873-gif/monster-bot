@@ -1,4 +1,12 @@
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+def run_server():
+    port = int(os.environ.get("PORT", 10000))
+    HTTPServer(('0.0.0.0', port), BaseHTTPRequestHandler).serve_forever()
+
+threading.Thread(target=run_server, daemon=True).start()
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
 

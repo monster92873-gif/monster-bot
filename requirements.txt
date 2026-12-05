@@ -1,3 +1,6 @@
 python-telegram-bot[job-queue]
-yfinance
-pandas
+pyquotex
+python-dotenv
+requests
+httpx==0.27.0
+websockets==12.0

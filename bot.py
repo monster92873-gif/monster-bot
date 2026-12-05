@@ -15,7 +15,7 @@ if not EMAIL or not PASSWORD:
     print("❌ .env ফাইলে EMAIL / PASSWORD পাই নাই ভাই")
     exit()
 q = Quotex(EMAIL, PASSWORD)
-check, reason = q.connect()
+check, reason = asyncio.run(q.connect())
 if not check:
     print(f"❌ লগিন হয় নাই: {reason}")
     exit()

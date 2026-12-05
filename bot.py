@@ -1,9 +1,12 @@
-import os, asyncio, requests
-from datetime import datetime
+rd========== bot.py =========importrt httpx
+if not hasattr(httpx.Response, "reason_phrase"):
+    httpx.Response.reason_phrase = property(lambda self: "")
+
+import os, asyncio, requests, timfromom datetime import datetime
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
-from quotexapi.stable_api import Quotex
+from pyquotex.stable_api import Quotex
 
 load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
@@ -11,19 +14,18 @@ CHAT_ID = os.getenv("CHAT_ID")
 EMAIL = os.getenv("QUOTEX_EMAIL")
 PASSWORD = os.getenv("QUOTEX_PASSWORD")
 REAL_PAIRS = ["USD/EGP", "EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "USD/CAD", "EUR/GBP", "USD/CHF"]
-bot_on = True
-
-q = Quotex(EMAIL, PASSWORD)
-check, reason = q.connect()
-if not check:
-    print(f"❌ লগিন হয় নাই: {reason}")
-    exit()
-print("✅ Quotex এ লগিন হয়ে গেছে")
-q.change_account("PRACTICE")
-
-def get_quotex_candles(pair, timeframe="1m", count=100):
+bot_on = Trueifif not EMAIL or not PASSWORD:
+    print("❌ EMAIL / PASSWORD পাই নাই")
+    exit()q
+q = Quotex(EMAIL, PASSWORD)asyncnc def do_login():
+    check, reason = await q.connect()
+    if not check:
+        print(f"❌ লগিন হয় নাই: {reason}")
+        exit()
+    print("✅ Quotex এ লগিন হয়ে গেছে")
+    await q.change_account("PRACTICE")asyncioio.run(do_login())asyncnc def get_quotex_candles(pair, timeframe="1m", count=100):
     seconds = {"1m": 60, "5m": 300, "15m": 900}[timeframe]
-    candles = q.get_candles(pair, seconds, count)
+    candles = await q.get_candles(pair, seconds, count, time.time())
     out = []
     for c in candles:
         one = {}
@@ -34,8 +36,7 @@ def get_quotex_candles(pair, timeframe="1m", count=100):
         one["volume"] = c.get("volume", 100)
         out.append(one)
     return out
-
-def get_spread(pair):
+ efef get_spread(pair):
     try:
         return q.get_spread(pair)
     except:
@@ -61,10 +62,10 @@ def get_rsi(candles, period=14):
         return 70
     return 100 - (100 / (1 + gains / losses))
 
-def analyze_market(pair):
-    c1 = get_quotex_candles(pair, "1m", 100)
-    c5 = get_quotex_candles(pair, "5m", 50)
-    c15 = get_quotex_candles(pair, "15m", 50)
+async def analyze_market(pair):
+    c1 = await get_quotex_candles(pair, "1m", 100)
+    c5 = await get_quotex_candles(pair, "5m", 50)
+    c15 = await get_quotex_candles(pair, "15m", 50)
     if len(c1) < 20:
         return None
     last = c1[-1]
@@ -138,11 +139,11 @@ def analyze_market(pair):
         return None
     return direction, arrow, int(score)
 
-def find_best_market():
+async def find_best_market():
     best = None
     best_score = 0
     for pair in REAL_PAIRS:
-        r = analyze_market(pair)
+        r = await analyze_market(pair)
         if r:
             d, a, s = r
             if s > best_score:
@@ -156,47 +157,4 @@ async def send_msg(text):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("✅ বট চালু", callback_data="on"), InlineKeyboardButton("⛔ বট বন্ধ", callback_data="off")]]
-    await update.message.reply_text("বট রেডি ভাই।", reply_markup=InlineKeyboardMarkup(kb))
-
-async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    global bot_on
-    qq = update.callback_query
-    await qq.answer()
-    if qq.data == "on":
-        bot_on = True
-        await qq.edit_message_text("✅ বট চালু হয়ে গেছে ভাই।")
-    else:
-        bot_on = False
-        await qq.edit_message_text("⛔ বট বন্ধ হয়ে গেছে ভাই।")
-
-async def check_and_send(context: ContextTypes.DEFAULT_TYPE):
-    global bot_on
-    if not bot_on:
-        return
-    best = find_best_market()
-    if not best:
-        return
-    pair, direction, arrow, score = best
-    now = datetime.now().strftime("%H:%M:%S")
-    await send_msg(f"⚠️ রেডি থাকো ভাই\nমার্কেট: {pair}\n{direction} যাবে {arrow}\nপ্রফিটের সম্ভাবনা: {score}%\n🕐 টাইম: {now}")
-    await asyncio.sleep(10)
-    now2 = datetime.now().strftime("%H:%M:%S")
-    await send_msg(f"✅ এখন ট্রেড নিন\nমার্কেট: {pair}\n{direction} {arrow} চাপ দিন\n১ মিনিটের ট্রেড\n🕐 টাইম: {now2}")
-    await asyncio.sleep(60)
-    candles = get_quotex_candles(pair, "1m", 5)
-    if len(candles) >= 2:
-        last_c = candles[-1]
-        win = (last_c["close"] > last_c["open"] and direction == "উপরে") or (last_c["close"] < last_c["open"] and direction == "নিচে")
-        now3 = datetime.now().strftime("%H:%M:%S")
-        if win:
-            await send_msg(f"✅ জিতছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
-        else:
-            await send_msg(f"❌ হারছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
-
-if __name__ == "__main__":
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CallbackQueryHandler(button))
-    app.job_queue.run_repeating(check_and_send, interval=120, first=10)
-    print("বট চালু...")
-    app.run_polling()
+    await update.message.reply_text("বট রেডি ভাই।", reply_markup=InlineKeyboard        

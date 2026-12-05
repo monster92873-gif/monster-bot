@@ -3,8 +3,17 @@ from datetime import datetime
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
-from pyquotex.stable_api import Quotex
-load_dotenv()
+# Patch
+try:
+    import httpx
+    httpx.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
+except Exception:
+    pass
+try:
+    import requests
+    requests.models.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
+except Exception:
+    pass
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 EMAIL = os.getenv("QUOTEX_EMAIL")

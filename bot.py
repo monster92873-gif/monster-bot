@@ -2,10 +2,12 @@
 import os, threading, time, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import yfinance as yf
+import pandas as pd
+import numpy as np
 from telegram import Bot
 import asyncio
 
-# ===== Render এর জন্য সার্ভার - হাত দিবা না =====
+# Render চালু রাখার জন্য ছোট সার্ভার
 def run_server():
     port = int(os.environ.get("PORT", 10000))
     class H(BaseHTTPRequestHandler):
@@ -23,44 +25,43 @@ async def send_msg(text):
     bot = Bot(token=TOKEN)
     await bot.send_message(chat_id=CHAT_ID, text=text)
 
-def get_signal():
+def analyze():
     try:
-        df = yf.download(SYMBOL, period="1d", interval="1m")
-        if df.empty: return None
-        close = df['Close'].flatten()
-        delta = close.diff()
+        df = yf.download(SYMBOL, period="2d", interval="1m")
+        if df is None or df.empty or len(df) < 30: return None
+        if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
+        df = df.dropna()
+        close = df['Close'].values.flatten()
+        open_ = df['Open'].values.flatten()
+        high = df['High'].values.flatten()
+        low = df['Low'].values.flatten()
+        vol = df['Volume'].values.flatten() if 'Volume' in df else np.ones(len(df))
+
+        price = float(close[-1])
+        o, h, l, c = float(open_[-1]), float(high[-1]), float(low[-1]), float(close[-1])
+        prev_o, prev_c = float(open_[-2]), float(close[-2])
+        body = abs(c - o)
+        candle_range = h - l if h != l else 0.0001
+        upper_wick = h - max(o, c)
+        lower_wick = min(o, c) - l
+        body_ratio = body / candle_range
+
+        # --- 1. TREND : EMA 9 / 21 ---
+        ema9 = pd.Series(close).ewm(span=9).mean().iloc[-1]
+        ema21 = pd.Series(close).ewm(span=21).mean().iloc[-1]
+        trend_up = ema9 > ema21
+        trend_down = ema9 < ema21
+        trend_score = 20 if trend_up else -20 if trend_down else 0
+
+        # --- 2. RSI : মোমেন্টাম ---
+        delta = pd.Series(close).diff()
         gain = delta.where(delta > 0, 0).rolling(14).mean()
         loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
-        rs = gain / loss
-        rsi = 100 - (100 / (1 + rs))
-        last_rsi = float(rsi.iloc[-1])
-        price = float(close.iloc[-1])
-        prev = float(close.iloc[-2])
-        if last_rsi < 30:
-            return "CALL / উপরে 🟢📈", 65 + (30 - int(last_rsi))
-        elif last_rsi > 70:
-            return "PUT / নিচে 🔴📉", 65 + (int(last_rsi) - 70)
-        elif price > prev and last_rsi > 50:
-            return "CALL / উপরে 🟢📈", 55 + (int(last_rsi) - 50)
-        elif price < prev and last_rsi < 50:
-            return "PUT / নিচে 🔴📉", 55 + (50 - int(last_rsi))
-        else:
-            return "CALL / উপরে 🟢📈", 52
-    except: return None
+        rsi = float(100 - (100 / (1 + gain/loss)).iloc[-1])
+        rsi_score = 25 if rsi < 32 else 15 if rsi < 40 else -25 if rsi > 68 else -15 if rsi > 60 else 0
 
-print("Bot চালু - 1 মিনিট, রিয়েল USD/EGP, OTC বাদ")
-
-while True:
-    now = datetime.datetime.now()
-    # প্রতি মিনিটের 50 সেকেন্ডে = পরের ক্যান্ডেলের 10 সেকেন্ড আগে
-    if now.second == 50:
-        res = get_signal()
-        if res:
-            direction, conf = res
-            msg1 = f"⏳ রেডি থাকো ভাই!\n📊 তুমি এই মার্কেটে ঢুকো: {MARKET}\n🕯️ পরের ক্যান্ডেল: {direction} যাইতে পারে\n✅ প্রফিটের সম্ভাবনা: {conf}%\n👉 10 সেকেন্ড পর ঢুকবা"
-            asyncio.run(send_msg(msg1))
-            time.sleep(10)
-            msg2 = f"✅ এখন ঢুকো ভাই!\n📊 মার্কেট: {MARKET} - {direction} চাপ দাও"
-            asyncio.run(send_msg(msg2))
-            time.sleep(50)
-    time.sleep(1)
+        # --- 3. MACD ---
+        ema12 = pd.Series(close).ewm(span=12).mean()
+        ema26 = pd.Series(close).ewm(span=26).mean()
+        macd = float((ema12 - ema26).iloc[-1])
+        macd_sig = float((ema12 - ema26).ewm(span=9).mean().

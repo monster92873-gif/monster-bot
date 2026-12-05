@@ -1,193 +1,186 @@
 import os, asyncio, requests
 from datetime import datetime
 from dotenv import load_dotenv
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler
-from pyquotex.stable_api import Quotex
-
-# Patch for pyquotex - reason_phrase fix
-try:
-    import httpx
-    httpx.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
-except Exception:
-    pass
-try:
-    import requests as _req
-    _req.models.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
-except Exception:
-    pass
-
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+from quotexapi.stable_api import Quotex
 load_dotenv()
-
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 EMAIL = os.getenv("QUOTEX_EMAIL")
 PASSWORD = os.getenv("QUOTEX_PASSWORD")
-
-REAL_PAIRS = ["USD/EGP", "EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "EUR/JPY", "USD/CHF", "GBP/JPY", "EUR/GBP", "USD/CAD", "AUD/JPY", "NZD/USD"]
-
+REAL_PAIRS = ["USD/EGP", "EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "USD/CAD", "EUR/GBP", "USD/CHF"]
 bot_on = True
-q = None
-
 if not EMAIL or not PASSWORD:
-    print("EMAIL / PASSWORD missing in .env")
+    print("❌ .env ফাইলে EMAIL / PASSWORD পাই নাই ভাই")
     exit()
-
-def get_ema(prices, period=10):
-    if len(prices) < period:
-        return None
-    k = 2 / (period + 1)
-    ema = prices[0]
-    for p in prices[1:]:
-        ema = p * k + ema * (1 - k)
-    return ema
-
-def get_rsi(prices, period=14):
-    if len(prices) < period + 1:
+q = Quotex(EMAIL, PASSWORD)
+check, reason = q.connect()
+if not check:
+    print(f"❌ লগিন হয় নাই: {reason}")
+    exit()
+print("✅ Quotex এ সেফভাবে লগিন হয়ে গেছে")
+q.change_account("PRACTICE")
+def get_quotex_candles(pair, timeframe="1m", count=100):
+    seconds = {"1m": 60, "5m": 300, "15m": 900}[timeframe]
+    candles = q.get_candles(pair, seconds, count)
+    out = []
+    for c in candles:
+        out.append({'open': c['open'], 'high': c['max'], 'low': c['min'], 'close': c['close'], 'volume': c.get('volume', 100)})
+    return out
+def get_spread(pair):
+    try:
+        return q.get_spread(pair)
+    except:
+        return 0.0005
+def get_ema(candles, period=14):
+    if len(candles) < period:
+        return 0
+    return sum(c['close'] for c in candles[-period:]) / period
+def get_rsi(candles, period=14):
+    if len(candles) < period + 1:
         return 50
     gains = 0
     losses = 0
-    for i in range(1, period + 1):
-        diff = prices[i] - prices[i - 1]
-        if diff >= 0:
-            gains += diff
+    for i in range(-period, 0):
+        d = candles[i]['close'] - candles[i-1]['close']
+        if d > 0:
+            gains += d
         else:
-            losses += -diff
-    avg_gain = gains / period
-    avg_loss = losses / period
-    if avg_loss == 0:
-        return 100
-    rs = avg_gain / avg_loss
-    return 100 - (100 / (1 + rs))
-
-async def connect_quotex():
-    global q
-    q = Quotex(email=EMAIL, password=PASSWORD)
-    check, reason = await q.connect()
-    print("Quotex connect:", check, reason)
-    return check
-
-async def get_quotex_candles(asset):
-    global q
-    try:
-        if not q or not q.is_connected():
-            await connect_quotex()
-        candles = await q.get_candles(asset, 60, 30, 1)
-        if not candles:
-            return None
-        return candles
-    except Exception as e:
-        print("Candle error:", asset, e)
+            losses += -d
+    if losses == 0:
+        return 70
+    return 100 - (100 / (1 + gains / losses))
+def analyze_market(pair):
+    c1 = get_quotex_candles(pair, "1m", 100)
+    c5 = get_quotex_candles(pair, "5m", 50)
+    c15 = get_quotex_candles(pair, "15m", 50)
+    if len(c1) < 20:
         return None
-
-def get_spread(asset):
-    return 0
-
-def analyze_market(candles):
-    if not candles or len(candles) < 20:
-        return None, 0, "NO DATA"
-    closes = [c["close"] for c in candles]
-    ema10 = get_ema(closes, 10)
-    ema20 = get_ema(closes, 20)
-    rsi = get_rsi(closes, 14)
-    last = candles[-1]
-    prev = candles[-2]
-
-    score = 50
-    trend_up = closes[-1] > closes[-5]
+    last = c1[-1]
+    prev = c1[-2]
+    candle_up = last['close'] > last['open']
+    ema = get_ema(c1)
+    rsi = get_rsi(c1)
+    ema_up = last['close'] > ema
+    break_high = last['close'] > prev['high']
+    high = max(c['high'] for c in c1[-5:])
+    low = min(c['low'] for c in c1[-5:])
+    is_sideways = (high - low) < 0.001
+    trend_5_up = c5[-1]['close'] > c5[-5]['close'] if len(c5) > 5 else True
+    trend_15_up = c15[-1]['close'] > c15[-5]['close'] if len(c15) > 5 else True
+    trend_up = trend_5_up and trend_15_up
+    vol = last.get('volume', 100)
+    avg_vol = sum(c.get('volume', 100) for c in c1[-10:]) / 10
+    vol_good = vol > avg_vol
     hour = datetime.now().hour
-    good_session = hour >= 8 and hour <= 22
-
-    if ema10 and ema20:
-        if ema10 > ema20:
-            score += 10
-        else:
-            score -= 10
-    if rsi < 30:
-        score += 15
-    elif rsi > 70:
-        score -= 15
-    if last["close"] > prev["close"]:
-        score += 5
-    else:
-        score -= 5
+    good_session = 17 <= hour <= 22
+    candle_size = abs(last['close'] - last['open'])
+    avg_size = sum(abs(c['close'] - c['open']) for c in c1[-10:]) / 10
+    big_candle = candle_size > avg_size * 2.5
+    double_up = candle_up and prev['close'] > prev['open']
+    double_down = (not candle_up) and prev['close'] < prev['open']
+    double_confirm = double_up or double_down
+    score = 50
+    if ema_up:
+        score += 8
+    if candle_up:
+        score += 8
+    if 50 < rsi < 70:
+        score += 7
+    if break_high:
+        score += 7
+    if trend_up:
+        score += 10
+    if vol_good:
+        score += 8
     if good_session:
-        score += 5
-
-    if score >= 65:
-        signal = "CALL"
-    elif score <= 35:
-        signal = "PUT"
+        score += 6
+    if double_confirm:
+        score += 8
     else:
-        signal = "WAIT"
-    return signal, score, f"RSI {round(rsi,1)}"
-
-async def find_best_market():
+        score -= 12
+    if is_sideways:
+        score -= 15
+    if get_spread(pair) > 0.002:
+        score -= 15
+    if not vol_good:
+        score -= 10
+    if big_candle:
+        score -= 10
+    if not good_session:
+        score -= 6
+    now_str = datetime.now().strftime("%H:%M")
+    if now_str in ["18:30", "20:30", "14:30"]:
+        score -= 12
+    if candle_up and not trend_up:
+        score -= 12
+    if (not candle_up) and trend_up:
+        score -= 12
+    if score >= 50:
+        direction = "উপরে"
+        arrow = "⬆️"
+    else:
+        direction = "নিচে"
+        arrow = "⬇️"
+        score = 100 - score
+    if score < 52:
+        return None
+    return direction, arrow, int(score)
+def find_best_market():
     best = None
     best_score = 0
     for pair in REAL_PAIRS:
-        candles = await get_quotex_candles(pair)
-        if not candles:
-            continue
-        signal, score, info = analyze_market(candles)
-        if signal in ["CALL", "PUT"]:
-            strength = abs(score - 50)
-            if strength > best_score:
-                best_score = strength
-                best = (pair, signal, score, info)
+        r = analyze_market(pair)
+        if r:
+            d, a, s = r
+            if s > best_score:
+                best_score = s
+                best = (pair, d, a, s)
     return best
-
-async def send_msg(app, text, reply_markup=None):
-    try:
-        await app.bot.send_message(chat_id=CHAT_ID, text=text, reply_markup=reply_markup, parse_mode="HTML")
-    except Exception as e:
-        print("Send error:", e)
-
-async def start(update, context):
+async def send_msg(text):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    requests.post(url, data={"chat_id": CHAT_ID, "text": text})
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    kb = [[InlineKeyboardButton("✅ বট চালু", callback_data="on"), InlineKeyboardButton("⛔ বট বন্ধ", callback_data="off")]]
+    await update.message.reply_text("বট রেডি ভাই।", reply_markup=InlineKeyboardMarkup(kb))
+async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global bot_on
-    bot_on = True
-    keyboard = [[InlineKeyboardButton("Stop", callback_data="stop")]]
-    await update.message.reply_text(
-        "Monster Bot Started\nConnecting to Quotex...",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-    check = await connect_quotex()
-    if check:
-        balance = await q.get_balance()
-        await update.message.reply_text(f"Quotex Login Success\nBalance: {balance}")
+    qq = update.callback_query
+    await qq.answer()
+    if qq.data == "on":
+        bot_on = True
+        await qq.edit_message_text("✅ বট চালু হয়ে গেছে ভাই।")
     else:
-        await update.message.reply_text("Quotex Login Failed, check Render Logs")
-
-async def button(update, context):
-    global bot_on
-    query = update.callback_query
-    await query.answer()
-    if query.data == "stop":
         bot_on = False
-        await query.message.reply_text("Bot Stopped")
-
-async def check_and_send(context):
+        await qq.edit_message_text("⛔ বট বন্ধ হয়ে গেছে ভাই।")
+async def check_and_send(context: ContextTypes.DEFAULT_TYPE):
     global bot_on
     if not bot_on:
         return
-    best = await find_best_market()
+    best = find_best_market()
     if not best:
         return
-    pair, signal, score, info = best
+    pair, direction, arrow, score = best
     now = datetime.now().strftime("%H:%M:%S")
-    msg = f"MONSTER SIGNAL\n\nPair: {pair}\nSignal: {signal}\nScore: {score}\nInfo: {info}\nTime: {now}"
-    await send_msg(context.application, msg)
-
-def main():
-    if not TELEGRAM_TOKEN:
-        print("TELEGRAM_TOKEN missing")
-        return
+    await send_msg(f"⚠️ রেডি থাকো ভাই\nমার্কেট: {pair}\n{direction} যাবে {arrow}\nপ্রফিটের সম্ভাবনা: {score}%\n🕐 টাইম: {now}")
+    await asyncio.sleep(10)
+    now2 = datetime.now().strftime("%H:%M:%S")
+    await send_msg(f"✅ এখন ট্রেড নিন\nমার্কেট: {pair}\n{direction} {arrow} চাপ দিন\n১ মিনিটের ট্রেড\n🕐 টাইম: {now2}")
+    await asyncio.sleep(60)
+    candles = get_quotex_candles(pair, "1m", 5)
+    if len(candles) >= 2:
+        last_c = candles[-1]
+        win = (last_c['close'] > last_c['open'] and direction == "উপরে") or (last_c['close'] < last_c['open'] and direction == "নিচে")
+        now3 = datetime.now().strftime("%H:%M:%S")
+        if win:
+            await send_msg(f"✅ জিতছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
+        else:
+            await send_msg(f"❌ হারছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
+if __name__ == "__main__":
     app = Application.builder().token(TELEGRAM_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button))
-    app.job_queue.run_repeating(check_and_send, interval=60, first=10)
-    print("Bot Running...")
+    app.job_queue.run_repeating(check_and_send, interval=120, first=10)
+    print("বট চালু...")
     app.run_polling()
-
-if __name__ == "__main__":
-    main()

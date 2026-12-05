@@ -1,4 +1,4 @@
-import os, asyncio, requests, time
+import httpx, requests; httpx.Response.reason_phrase = property(lambda s: getattr(s, "reason", "") or ""); requests.models.Response.reason_phrase = property(lambda s: getattr(s, "reason", "") or "") import os, asyncio, requests, time
 from datetime import datetime
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update

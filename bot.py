@@ -38,7 +38,4 @@ q.change_account("PRACTICE")
 
 def get_quotex_candles(pair, timeframe="1m", count=100):
     seconds = {"1m": 60, "5m": 300, "15m": 900}[timeframe]
-    candles = q.get_candles(pair, seconds, count)
-    out = []
-    for c in candles:
-        out.append({'open': c['open'], 'high': c['max'], 'low':
+    candles 

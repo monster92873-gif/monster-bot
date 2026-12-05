@@ -1,74 +1,66 @@
 
-import os, threading
+import os, threading, time, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import yfinance as yf
-from telegram import Update
-from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+from telegram import Bot
+import asyncio
 
+# ===== Render এর জন্য সার্ভার - হাত দিবা না =====
 def run_server():
     port = int(os.environ.get("PORT", 10000))
-    HTTPServer(('0.0.0.0', port), BaseHTTPRequestHandler).serve_forever()
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(b"OK")
+        def log_message(self, *a): pass
+    HTTPServer(('0.0.0.0', port), H).serve_forever()
 threading.Thread(target=run_server, daemon=True).start()
 
-CHAT_ID = None
+TOKEN = os.environ.get("BOT_TOKEN", "")
+CHAT_ID = os.environ.get("CHAT_ID", "")
+MARKET = "USD/EGP"
+SYMBOL = "EGP=X"
+
+async def send_msg(text):
+    bot = Bot(token=TOKEN)
+    await bot.send_message(chat_id=CHAT_ID, text=text)
 
 def get_signal():
     try:
-        df = yf.download("EGP=X", period="1d", interval="1m", progress=False)
-        if df.empty:
-            return None
+        df = yf.download(SYMBOL, period="1d", interval="1m")
+        if df.empty: return None
         close = df['Close'].flatten()
         delta = close.diff()
         gain = delta.where(delta > 0, 0).rolling(14).mean()
-        loss = -delta.where(delta < 0, 0).rolling(14).mean()
+        loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
         rs = gain / loss
         rsi = 100 - (100 / (1 + rs))
         last_rsi = float(rsi.iloc[-1])
         price = float(close.iloc[-1])
         prev = float(close.iloc[-2])
-        
         if last_rsi < 30:
-            confidence = 65 + (30 - last_rsi)
-            direction = "CALL / উপরে 🟢📈"
+            return "CALL / উপরে 🟢📈", 65 + (30 - int(last_rsi))
         elif last_rsi > 70:
-            confidence = 65 + (last_rsi - 70)
-            direction = "PUT / নিচে 🔴📉"
+            return "PUT / নিচে 🔴📉", 65 + (int(last_rsi) - 70)
         elif price > prev and last_rsi > 50:
-            confidence = 55 + (last_rsi - 50) / 2
-            direction = "CALL / উপরে 🟢📈"
+            return "CALL / উপরে 🟢📈", 55 + (int(last_rsi) - 50)
         elif price < prev and last_rsi < 50:
-            confidence = 55 + (50 - last_rsi) / 2
-            direction = "PUT / নিচে 🔴📉"
+            return "PUT / নিচে 🔴📉", 55 + (50 - int(last_rsi))
         else:
-            confidence = 52
-            direction = "CALL / উপরে 🟢📈" if price > prev else "PUT / নিচে 🔴📉"
+            return "CALL / উপরে 🟢📈", 52
+    except: return None
 
-        if confidence > 85:
-            confidence = 85
-        if confidence < 52:
-            confidence = 52
+print("Bot চালু - 1 মিনিট, রিয়েল USD/EGP, OTC বাদ")
 
-        return f"📊 USD/EGP Signal\n\n{direction}\nPrice: {price:.4f}\nRSI: {last_rsi:.1f}\n✅ সম্ভাবনা: {int(confidence)}%\n⏱️ 1 Min Trade এর জন্য"
-    except Exception as e:
-        print("Error:", e)
-        return None
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    global CHAT_ID
-    CHAT_ID = update.effective_chat.id
-    await update.message.reply_text("✅ Signal Bot চালু!\nএখন থেকে প্রতি 5 মিনিট পর পর USD/EGP এর সিগন্যাল পাবা।\nউপরে নাকি নিচে + কত % সম্ভাবনা - সব বলে দিবে।")
-
-async def send_signal_job(context: ContextTypes.DEFAULT_TYPE):
-    if CHAT_ID is None:
-        return
-    sig = get_signal()
-    if sig:
-        await context.bot.send_message(chat_id=CHAT_ID, text=sig)
-
-if __name__ == "__main__":
-    token = os.getenv("BOT_TOKEN")
-    app = ApplicationBuilder().token(token).build()
-    app.add_handler(CommandHandler("start", start))
-    app.job_queue.run_repeating(send_signal_job, interval=300, first=10)
-    print("Bot choltesi...")
-    app.run_polling()
+while True:
+    now = datetime.datetime.now()
+    # প্রতি মিনিটের 50 সেকেন্ডে = পরের ক্যান্ডেলের 10 সেকেন্ড আগে
+    if now.second == 50:
+        res = get_signal()
+        if res:
+            direction, conf = res
+            msg1 = f"⏳ রেডি থাকো ভাই!\n📊 তুমি এই মার্কেটে ঢুকো: {MARKET}\n🕯️ পরের ক্যান্ডেল: {direction} যাইতে পারে\n✅ প্রফিটের সম্ভাবনা: {conf}%\n👉 10 সেকেন্ড পর ঢুকবা"
+            asyncio.run(send_msg(msg1))
+            time.sleep(10)
+            msg2 = f"✅ এখন ঢুকো ভাই!\n📊 মার্কেট: {MARKET} - {direction} চাপ দাও"
+            asyncio.run(send_msg(msg2))
+            time.sleep(50)
+    time.sleep(1)

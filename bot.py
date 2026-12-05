@@ -1,13 +1,4 @@
-import httpx, requests
-try:
-    httpx.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
-except:
-    pass
-try:
-    requests.models.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
-except:
-    pass
-import os, asyncio, requests, time  mport os, asyncio, requests, time
+import os, asyncio, requests, time
 from datetime import datetime
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -189,4 +180,15 @@ async def check_and_send(context: ContextTypes.DEFAULT_TYPE):
     if len(candles) >= 2:
         last_c = candles[-1]
         win = (last_c["close"] > last_c["open"] and direction == "উপরে") or (last_c["close"] < last_c["open"] and direction == "নিচে")
-        now3 = datetime.now().strftime
+        now3 = datetime.now().strftime("%H:%M:%S")
+        if win:
+            await send_msg(f"✅ জিতছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
+        else:
+            await send_msg(f"❌ হারছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
+if __name__ == "__main__":
+    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(button))
+    app.job_queue.run_repeating(check_and_send, interval=120, first=10)
+    print("বট চালু...")
+    app.run_polling()

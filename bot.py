@@ -1,7 +1,13 @@
-import httpx
-if not hasattr(httpx.Response, "reason_phrase"):
-    httpx.Response.reason_phrase = property(lambda self: "")
-import os, asyncio, requests, time
+import httpx, requests
+try:
+    httpx.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
+except:
+    pass
+try:
+    requests.models.Response.reason_phrase = property(lambda self: getattr(self, "reason", "") or "")
+except:
+    pass
+import os, asyncio, requests, time  mport os, asyncio, requests, time
 from datetime import datetime
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update

@@ -1,180 +1,186 @@
-import os
-import threading
-import time
-import datetime
-from http.server import BaseHTTPRequestHandler
-from http.server import HTTPServer
-import yfinance as yf
-import pandas as pd
-import numpy as np
-from telegram import Bot
-import asyncio
-def run_server():
-    port=int(os.environ.get("PORT",10000))
-    class H(BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b"OK")
-        def log_message(self,*a):
-            pass
-    HTTPServer(('0.0.0.0',port),H).serve_forever()
-threading.Thread(target=run_server,daemon=True).start()
-TOKEN=os.environ.get("BOT_TOKEN","")
-CHAT_ID=os.environ.get("CHAT_ID","")
-MARKET="USD/EGP"
-SYMBOL="EGP=X"
-async def send_msg(text):
-    bot=Bot(token=TOKEN)
-    await bot.send_message(chat_id=CHAT_ID,text=text)
-def analyze():
+import os, asyncio, requests
+from datetime import datetime
+from dotenv import load_dotenv
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
+from quotexapi.stable_api import Quotex
+load_dotenv()
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
+EMAIL = os.getenv("QUOTEX_EMAIL")
+PASSWORD = os.getenv("QUOTEX_PASSWORD")
+REAL_PAIRS = ["USD/EGP", "EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "USD/CAD", "EUR/GBP", "USD/CHF"]
+bot_on = True
+if not EMAIL or not PASSWORD:
+    print("❌ .env ফাইলে EMAIL / PASSWORD পাই নাই ভাই")
+    exit()
+q = Quotex(EMAIL, PASSWORD)
+check, reason = q.connect()
+if not check:
+    print(f"❌ লগিন হয় নাই: {reason}")
+    exit()
+print("✅ Quotex এ সেফভাবে লগিন হয়ে গেছে")
+q.change_account("PRACTICE")
+def get_quotex_candles(pair, timeframe="1m", count=100):
+    seconds = {"1m": 60, "5m": 300, "15m": 900}[timeframe]
+    candles = q.get_candles(pair, seconds, count)
+    out = []
+    for c in candles:
+        out.append({'open': c['open'], 'high': c['max'], 'low': c['min'], 'close': c['close'], 'volume': c.get('volume', 100)})
+    return out
+def get_spread(pair):
     try:
-        df=yf.download(SYMBOL,period="2d",interval="1m")
-        if df is None or df.empty:
-            return None
-        if len(df)<30:
-            return None
-        if isinstance(df.columns,pd.MultiIndex):
-            df.columns=df.columns.get_level_values(0)
-        df=df.dropna()
-        close=df['Close'].values.flatten()
-        open_=df['Open'].values.flatten()
-        high=df['High'].values.flatten()
-        low=df['Low'].values.flatten()
-        vol=df['Volume'].values.flatten()
-        price=float(close[-1])
-        o=float(open_[-1])
-        h=float(high[-1])
-        l=float(low[-1])
-        c=float(close[-1])
-        prev_o=float(open_[-2])
-        prev_c=float(close[-2])
-        body=abs(c-o)
-        rng=h-l
-        if rng==0:
-            rng=0.0001
-        up_wick=h-max(o,c)
-        low_wick=min(o,c)-l
-        body_ratio=body/rng
-        s_close=pd.Series(close)
-        ema9=s_close.ewm(span=9).mean().iloc[-1]
-        ema21=s_close.ewm(span=21).mean().iloc[-1]
-        trend_up=ema9>ema21
-        trend_down=ema9<ema21
-        if trend_up:
-            trend_score=20
-        elif trend_down:
-            trend_score=-20
+        return q.get_spread(pair)
+    except:
+        return 0.0005
+def get_ema(candles, period=14):
+    if len(candles) < period:
+        return 0
+    return sum(c['close'] for c in candles[-period:]) / period
+def get_rsi(candles, period=14):
+    if len(candles) < period + 1:
+        return 50
+    gains = 0
+    losses = 0
+    for i in range(-period, 0):
+        d = candles[i]['close'] - candles[i-1]['close']
+        if d > 0:
+            gains += d
         else:
-            trend_score=0
-        delta=s_close.diff()
-        g=delta.where(delta>0,0)
-        lo=-delta.where(delta<0,0)
-        gain=g.rolling(14).mean()
-        loss=lo.rolling(14).mean()
-        rs=gain/loss
-        rsi=float(100-(100/(1+rs)).iloc[-1])
-        if rsi<32:
-            rsi_score=25
-        elif rsi<40:
-            rsi_score=15
-        elif rsi>68:
-            rsi_score=-25
-        elif rsi>60:
-            rsi_score=-15
-        else:
-            rsi_score=0
-        ema12=s_close.ewm(span=12).mean()
-        ema26=s_close.ewm(span=26).mean()
-        macd_line=ema12-ema26
-        macd=float(macd_line.iloc[-1])
-        macd_sig=float(macd_line.ewm(span=9).mean().iloc[-1])
-        if macd>macd_sig:
-            macd_score=15
-        else:
-            macd_score=-15
-        pattern_score=0
-        is_hammer=low_wick>body*2 and up_wick<body*0.5 and c>o
-        is_shoot=up_wick>body*2 and low_wick<body*0.5 and c<o
-        is_bull=prev_c<prev_o and c>o and c>prev_o and o<prev_c
-        is_bear=prev_c>prev_o and c<o and c<prev_o and o>prev_c
-        is_green=body_ratio>0.7 and c>o
-        is_red=body_ratio>0.7 and c<o
-        is_doji=body_ratio<0.1
-        if is_hammer:
-            pattern_score=25
-        elif is_shoot:
-            pattern_score=-25
-        elif is_bull:
-            pattern_score=30
-        elif is_bear:
-            pattern_score=-30
-        elif is_green:
-            pattern_score=15
-        elif is_red:
-            pattern_score=-15
-        recent_high=float(np.max(high[-20:]))
-        recent_low=float(np.min(low[-20:]))
-        sr_score=0
-        if abs(price-recent_low)/price<0.001:
-            sr_score=15
-        elif abs(price-recent_high)/price<0.001:
-            sr_score=-15
-        avg_vol=float(np.mean(vol[-20:]))
-        vol_ok=vol[-1]>=avg_vol*0.8
-        if is_doji:
-            return None
-        if not vol_ok and abs(pattern_score)<25:
-            return None
-        total=trend_score+rsi_score+macd_score+pattern_score+sr_score
-        power=abs(total)
-        if power<40:
-            return None
-        if power>=95:
-            conf=88
-        elif power>=80:
-            conf=82+int((power-80)/3)
-        elif power>=65:
-            conf=77+int((power-65)/3)
-        elif power>=50:
-            conf=72+int((power-50)/3)
-        else:
-            conf=68+int((power-40)/2)
-        if total>0:
-            cf=0
-            if trend_up:
-                cf=cf+1
-            if rsi_score>0:
-                cf=cf+1
-            if pattern_score>0:
-                cf=cf+1
-            if cf<2:
-                return None
-            return ("CALL / উপরে",conf)
-        else:
-            cf=0
-            if trend_down:
-                cf=cf+1
-            if rsi_score<0:
-                cf=cf+1
-            if pattern_score<0:
-                cf=cf+1
-            if cf<2:
-                return None
-            return ("PUT / নিচে",conf)
-         except:
+            losses += -d
+    if losses == 0:
+        return 70
+    return 100 - (100 / (1 + gains / losses))
+def analyze_market(pair):
+    c1 = get_quotex_candles(pair, "1m", 100)
+    c5 = get_quotex_candles(pair, "5m", 50)
+    c15 = get_quotex_candles(pair, "15m", 50)
+    if len(c1) < 20:
         return None
-        print("FINAL BOT চালু")
-     while True:
-    now=datetime.datetime.now()
-    if now.second==50:
-        res=analyze()
-        if res:
-            direction,conf=res
-            m1="⏳ রেডি থাকো ভাই!\n📊 মার্কেট: "+MARKET+"\n🕯️ পরের ক্যান্ডেল: "+direction+"\n✅ চান্স: "+str(conf)+"%"
-            asyncio.run(send_msg(m1))
-            time.sleep(10)
-            m2="✅ এখন ঢুকো ভাই!\n📊 মার্কেট: "+MARKET+" - "+direction+" চাপ দাও"
-            asyncio.run(send_msg(m2))
-            time.sleep(50)
-    time.sleep(1)
+    last = c1[-1]
+    prev = c1[-2]
+    candle_up = last['close'] > last['open']
+    ema = get_ema(c1)
+    rsi = get_rsi(c1)
+    ema_up = last['close'] > ema
+    break_high = last['close'] > prev['high']
+    high = max(c['high'] for c in c1[-5:])
+    low = min(c['low'] for c in c1[-5:])
+    is_sideways = (high - low) < 0.001
+    trend_5_up = c5[-1]['close'] > c5[-5]['close'] if len(c5) > 5 else True
+    trend_15_up = c15[-1]['close'] > c15[-5]['close'] if len(c15) > 5 else True
+    trend_up = trend_5_up and trend_15_up
+    vol = last.get('volume', 100)
+    avg_vol = sum(c.get('volume', 100) for c in c1[-10:]) / 10
+    vol_good = vol > avg_vol
+    hour = datetime.now().hour
+    good_session = 17 <= hour <= 22
+    candle_size = abs(last['close'] - last['open'])
+    avg_size = sum(abs(c['close'] - c['open']) for c in c1[-10:]) / 10
+    big_candle = candle_size > avg_size * 2.5
+    double_up = candle_up and prev['close'] > prev['open']
+    double_down = (not candle_up) and prev['close'] < prev['open']
+    double_confirm = double_up or double_down
+    score = 50
+    if ema_up:
+        score += 8
+    if candle_up:
+        score += 8
+    if 50 < rsi < 70:
+        score += 7
+    if break_high:
+        score += 7
+    if trend_up:
+        score += 10
+    if vol_good:
+        score += 8
+    if good_session:
+        score += 6
+    if double_confirm:
+        score += 8
+    else:
+        score -= 12
+    if is_sideways:
+        score -= 15
+    if get_spread(pair) > 0.002:
+        score -= 15
+    if not vol_good:
+        score -= 10
+    if big_candle:
+        score -= 10
+    if not good_session:
+        score -= 6
+    now_str = datetime.now().strftime("%H:%M")
+    if now_str in ["18:30", "20:30", "14:30"]:
+        score -= 12
+    if candle_up and not trend_up:
+        score -= 12
+    if (not candle_up) and trend_up:
+        score -= 12
+    if score >= 50:
+        direction = "উপরে"
+        arrow = "⬆️"
+    else:
+        direction = "নিচে"
+        arrow = "⬇️"
+        score = 100 - score
+    if score < 52:
+        return None
+    return direction, arrow, int(score)
+def find_best_market():
+    best = None
+    best_score = 0
+    for pair in REAL_PAIRS:
+        r = analyze_market(pair)
+        if r:
+            d, a, s = r
+            if s > best_score:
+                best_score = s
+                best = (pair, d, a, s)
+    return best
+async def send_msg(text):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    requests.post(url, data={"chat_id": CHAT_ID, "text": text})
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    kb = [[InlineKeyboardButton("✅ বট চালু", callback_data="on"), InlineKeyboardButton("⛔ বট বন্ধ", callback_data="off")]]
+    await update.message.reply_text("বট রেডি ভাই।", reply_markup=InlineKeyboardMarkup(kb))
+async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global bot_on
+    qq = update.callback_query
+    await qq.answer()
+    if qq.data == "on":
+        bot_on = True
+        await qq.edit_message_text("✅ বট চালু হয়ে গেছে ভাই।")
+    else:
+        bot_on = False
+        await qq.edit_message_text("⛔ বট বন্ধ হয়ে গেছে ভাই।")
+async def check_and_send(context: ContextTypes.DEFAULT_TYPE):
+    global bot_on
+    if not bot_on:
+        return
+    best = find_best_market()
+    if not best:
+        return
+    pair, direction, arrow, score = best
+    now = datetime.now().strftime("%H:%M:%S")
+    await send_msg(f"⚠️ রেডি থাকো ভাই\nমার্কেট: {pair}\n{direction} যাবে {arrow}\nপ্রফিটের সম্ভাবনা: {score}%\n🕐 টাইম: {now}")
+    await asyncio.sleep(10)
+    now2 = datetime.now().strftime("%H:%M:%S")
+    await send_msg(f"✅ এখন ট্রেড নিন\nমার্কেট: {pair}\n{direction} {arrow} চাপ দিন\n১ মিনিটের ট্রেড\n🕐 টাইম: {now2}")
+    await asyncio.sleep(60)
+    candles = get_quotex_candles(pair, "1m", 5)
+    if len(candles) >= 2:
+        last_c = candles[-1]
+        win = (last_c['close'] > last_c['open'] and direction == "উপরে") or (last_c['close'] < last_c['open'] and direction == "নিচে")
+        now3 = datetime.now().strftime("%H:%M:%S")
+        if win:
+            await send_msg(f"✅ জিতছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
+        else:
+            await send_msg(f"❌ হারছো ভাই! {pair} {direction} {arrow}\n🕐 টাইম: {now3}")
+if __name__ == "__main__":
+    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(button))
+    app.job_queue.run_repeating(check_and_send, interval=120, first=10)
+    print("বট চালু...")
+    app.run_polling()

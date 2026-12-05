@@ -1,4 +1,4 @@
-equests
+import os, asyncio, equests
 from datetime import datetime
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update

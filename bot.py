@@ -162,10 +162,10 @@ def analyze():
             if cf<2:
                 return None
             return ("PUT / নিচে",conf)
-    except:
+         except:
         return None
-print("FINAL BOT চালু")
-while True:
+        print("FINAL BOT চালু")
+     while True:
     now=datetime.datetime.now()
     if now.second==50:
         res=analyze()

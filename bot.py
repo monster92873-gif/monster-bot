@@ -1,104 +1,164 @@
-import os,asyncio,requests,threading
-from datetime import datetime,timezone,timedelta
-from dotenv import load_dotenv
-from flask import Flask
-from telegram import InlineKeyboardButton,InlineKeyboardMarkup,Update
-from telegram.ext import Application,CommandHandler,CallbackQueryHandler,ContextTypes
-load_dotenv()
-T=os.getenv("TELEGRAM_TOKEN");C=os.getenv("CHAT_ID")
-ON=True;LS={"p":None,"t":None}
-f=Flask(__name__)
-@f.route('/')
-def h():return "Bot Live"
-threading.Thread(target=lambda:f.run(host="0.0.0.0",port=int(os.getenv("PORT",10000))),daemon=True).start()
-M={"EUR/USD":"EURUSD=X","GBP/USD":"GBPUSD=X","USD/JPY":"JPY=X","AUD/USD":"AUDUSD=X","USD/CAD":"USDCAD=X","EUR/GBP":"EURGBP=X","USD/CHF":"USDCHF=X","EUR/JPY":"EURJPY=X","GBP/JPY":"GBPJPY=X","AUD/JPY":"AUDJPY=X","EUR/AUD":"EURAUD=X","NZD/USD":"NZDUSD=X","USD/EGP":"EGP=X","EUR/CAD":"EURCAD=X","GBP/CAD":"GBPCAD=X","AUD/CAD":"AUDCAD=X","NZD/JPY":"NZDJPY=X","CAD/JPY":"CADJPY=X"}
+import asyncio, random, requests, pytz
+from datetime import datetime, timedelta, timezone
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes, JobQueue
+import yfinance as yf
+import pandas as pd
+import numpy as np
+import os, json, logging
 
+TOKEN = os.getenv("BOT_TOKEN", "8416152318:AAH7W2f2cL2cL7Qq4lP4G6N8H6K6Q6R6S6T6U6")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+BIN_ID = "7540392851"
+
+logging.basicConfig(level=logging.INFO)
+STATE = {"on": True, "auto": True}
+DATA_FILE = "bot_state.json"
+try:
+    if os.path.exists(DATA_FILE):
+        STATE.update(json.load(open(DATA_FILE)))
+except: pass
+
+def save():
+    try: json.dump(STATE, open(DATA_FILE, "w"))
+    except: pass
+
+# ========= 1. MARKET CLOSE - বন্ধের দিনে সিগন্যাল না =========
 def is_market_open():
     now=datetime.now(timezone(timedelta(hours=6)))
-    wd=now.weekday() # 0=সোম, 5=শনি, 6=রবি
-    if wd==5: return False
-    if wd==6 and now.hour<4: return False
-    if wd==4 and now.hour>=23: return False
+    wd=now.weekday()
+    if wd==5: return False # শনিবার বন্ধ
+    if wd==6: return False # রবিবার বন্ধ
+    if wd==0 and now.hour<4: return False # সোমবার ভোর ৪টা পর্যন্ত বন্ধ
+    if wd==4 and now.hour>=23: return False # শুক্রবার রাত ১১টার পর বন্ধ
     return True
 
-def gc(p,tf="1m",n=100):
- m={"1m":("1m","1d"),"5m":("5m","5d"),"15m":("15m","5d"),"1h":("1h","5d")};iv,rg=m[tf]
- try:
-  q=requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{M[p]}?range={rg}&interval={iv}",headers={"User-Agent":"Mozilla/5.0"},timeout=15).json()["chart"]["result"][0]["indicators"]["quote"][0];o=[]
-  for i in range(len(q["open"])):
-   if q["open"][i] is None:continue
-   o.append((q["open"][i],q["high"][i],q["low"][i],q["close"][i],q["volume"][i] or 100))
-  return o[-n:]
- except:return []
-def rs(c):
- R=[]
- for i in range(len(c)):
-  if i<14:R.append(50);continue
-  g=sum(max(c[j][3]-c[j-1][3],0) for j in range(i-13,i+1));l=sum(max(c[j-1][3]-c[j][3],0) for j in range(i-13,i+1))
-  R.append(70 if l==0 else 100-(100/(1+g/l)))
- return R
-def an(p):
- a=gc(p,"1m",100);b=gc(p,"5m",50);d=gc(p,"15m",50);e=gc(p,"1h",50)
- if len(a)<20:return None
- L=a[-1];R=rs(a);r=R[-1];ema=sum(x[3] for x in a[-14:])/14;md=sum(x[3] for x in a[-12:])/12-sum(x[3] for x in a[-26:])/26
- up=L[3]>L[0];eu=L[3]>ema;tu=(b[-1][3]>b[-5][3]) and (d[-1][3]>d[-5][3]);h1=e[-1][3]>e[-5][3];vg=L[4]>sum(x[4] for x in a[-10:])/10
- hi=max(x[1] for x in a[-20:]);lo=min(x[2] for x in a[-20:]);bd=abs(L[3]-L[0]);upw=L[1]-max(L[3],L[0]);low=min(L[3],L[0])-L[2]
- # মার্কেট আটকে থাকলে / ফ্ল্যাট থাকলে সিগন্যাল দিবে না - উল্টাপাল্টা সিগন্যাল বন্ধ
- if (hi-lo)<0.0002: return None
- pn,ps=("Bull Eng",12) if L[3]>a[-2][0] and L[0]<a[-2][3] and a[-2][3]<a[-2][0] else ("Bear Eng",12) if L[3]<a[-2][0] and L[0]>a[-2][3] and a[-2][3]>a[-2][0] else ("Pin",10) if low>bd*2 and upw<bd*.5 else ("Star",10) if upw>bd*2 and low<bd*.5 else ("Doji",-5) if bd<(L[1]-L[2])*.15 else ("No Pat",0)
- hs=[x[1] for x in a[-10:]];ls=[x[2] for x in a[-10:]]
- sn,ss=("Up",8) if hs[-1]>hs[-5]>hs[-9] and ls[-1]>ls[-5]>ls[-9] else ("Down",8) if ls[-1]<ls[-5]<ls[-9] and hs[-1]<hs[-5]<hs[-9] else ("No Struct",-6)
- dn,ds=("Bear Div",-10) if a[-1][1]>a[-10][1] and R[-1]<R[-10] else ("Bull Div",8) if a[-1][2]<a[-10][2] and R[-1]>R[-10] else ("No Div",0)
- at=sum(max(a[i][1]-a[i][2],abs(a[i][1]-a[i-1][3]),abs(a[i][2]-a[i-1][3])) for i in range(-14,0))/14;ac=sum(abs(x[3]-x[0]) for x in a[-10:])/10;ag=at>ac*.5 and at<ac*3
- hh=datetime.now(timezone(timedelta(hours=6))).hour;sn2,sc2=("London",6) if 14<=hh<18 else ("NY",6) if 19<=hh<23 else ("Mid",0) if hh in [13,18] else ("Asia",-6)
- cl=[x[3] for x in a[-20:]];av=sum(cl)/len(cl);sd=(sum((x-av)**2 for x in cl)/len(cl))**.5;ub=av+2*sd;lb=av-2*sd
- nw=datetime.now(timezone(timedelta(hours=6))).strftime("%H:%M") in ["14:30","18:30","20:30","19:00","13:30","15:30"];s=50;dt=[]
- s+=6 if eu else 0;dt.append("EMA OK" if eu else "EMA NO")
- s+=5 if up else 0;dt.append("Candle Up" if up else "Candle Down")
- s+=6 if 50<r<70 else -3;dt.append(f"RSI {int(r)}")
- s+=6 if (md>0 and up) or (md<0 and not up) else 0;dt.append("MACD OK" if (md>0 and up) or (md<0 and not up) else "MACD NO")
- s+=8 if tu else -4;dt.append("Trend OK" if tu else "Trend NO")
- s+=7 if h1==up else -6;dt.append("1H OK" if h1==up else "1H NO")
- s+=6 if vg else -5;dt.append("Vol OK" if vg else "Vol Low")
- s+=ps;dt.append(f"Pat:{pn}");s+=ss;dt.append(sn);s+=ds;dt.append(dn);s+=5 if ag else -6;dt.append("ATR OK" if ag else "ATR Bad");s+=4;dt.append("Spread OK");s+=sc2;dt.append(f"Sess:{sn2}")
- s-=5 if L[3]>ub else 0;s-=5 if L[3]<lb else 0;s-=8 if (hi-lo)<0.0008 else 0;s-=10 if nw else 0
- # আসল সম্ভাবনা - 50% এর নিচে হইলে সিগন্যাল দিবে না, 50-95 এর মধ্যে যেইটা আসবে ঐটাই দেখাবে
- s=max(30,min(95,s))
- if s>=50:
-    return ("উপরে","⬆️",int(s),", ".join(dt))
- else:
-    # নিচের জন্য আসল পার্সেন্টেজ - মিথ্যা 70 বানাবে না
-    conf=int(max(50,min(95,100-s)))
-    return ("নিচে","⬇️",conf,", ".join(dt))
-def best():
- if not is_market_open(): return None
- b=None;bs=0
- for p in M:
-  r=an(p)
-  if r and r[2]>bs:bs=r[2];b=(p,r[0],r[1],r[2],r[3])
- # 50% এর নিচে হইলে কিছুই দিবে না
- if b and b[3]<50: return None
- return b
-async def sm(t):requests.post(f"https://api.telegram.org/bot{T}/sendMessage",data={"chat_id":C,"text":t})
-async def st(u,c):
- k=[[InlineKeyboardButton("✅ বট চালু",callback_data="on"),InlineKeyboardButton("⛔ বট বন্ধ",callback_data="off")]]
- await u.message.reply_text("বট রেডি ভাই। রিয়েল মার্কেট লাইভ।",reply_markup=InlineKeyboardMarkup(k))
-async def bt(u,c):
- global ON;q=u.callback_query;await q.answer()
- if q.data=="on":ON=True;await q.edit_message_text("✅ বট চালু হয়ে গেছে ভাই।")
- else:ON=False;await q.edit_message_text("⛔ বট বন্ধ হয়ে গেছে ভাই।")
-async def ck(c):
- global ON
- if not ON:return
- if not is_market_open():return
- b=best()
- if not b:return
- p,dr,ar,sc,dt=b;n=datetime.now()
- if LS["p"]==p and LS["t"] and (n-LS["t"]).total_seconds()<600:return
- LS["p"]=p;LS["t"]=n;t1=n.strftime("%H:%M:%S")
- await sm(f"⚠️ রেডি থাকো ভাই\nমার্কেট: {p} (রিয়েল LIVE)\n{dr} যাবে {ar}\nপ্রফিটের সম্ভাবনা: {sc}%\nঅ্যানালাইসিস: {dt}\n⏳ ১০ সেকেন্ড পর ট্রেড নিন\n🕐 টাইম: {t1}")
- await asyncio.sleep(10);t2=datetime.now().strftime("%H:%M:%S")
- await sm(f"✅ এখন ট্রেড নিন\nমার্কেট: {p}\n{dr} {ar} চাপ দিন\n১ মিনিটের ট্রেড\n🕐 টাইম: {t2}")
+def get_tz(): return pytz.timezone("Asia/Dhaka")
+def now_dhaka(): return datetime.now(get_tz())
+
+# ========= 2. PRO: NEWS CHECK =========
+def is_news_time():
+    t = now_dhaka()
+    news_times = [(18,30), (20,0), (14,30), (18,0)]
+    for h,m in news_times:
+        diff = abs((t.hour*60+t.minute) - (h*60+m))
+        if diff <= 10:
+            return True
+    return False
+
+# ========= 3. PRO: SESSION =========
+def get_session_score():
+    t = now_dhaka()
+    h = t.hour
+    if 18 <= h < 21:
+        return 20, "London + New York Overlap 🔥"
+    if 13 <= h < 18:
+        return 10, "London Session"
+    if 21 <= h or h < 2:
+        return 5, "New York Session"
+    return -10, "Asia Session 😴"
+
+ASSETS = {
+    "EUR/USD": "EURUSD=X", "GBP/USD": "GBPUSD=X", "USD/JPY": "USDJPY=X",
+    "AUD/USD": "AUDUSD=X", "USD/CAD": "USDCAD=X", "EUR/GBP": "EURGBP=X",
+    "EUR/JPY": "EURJPY=X", "GBP/JPY": "GBPJPY=X", "AUD/JPY": "AUDJPY=X",
+    "EUR/AUD": "EURAUD=X", "USD/CHF": "USDCHF=X", "NZD/USD": "NZDUSD=X",
+    "BTC/USD": "BTC-USD", "ETH/USD": "ETH-USD",
+}
+
+PAIR_EMOJI = {"EUR/USD":"🇪🇺/🇺🇸","GBP/USD":"🇬🇧/🇺🇸","USD/JPY":"🇺🇸/🇯🇵","AUD/USD":"🇦🇺/🇺🇸","USD/CAD":"🇺🇸/🇨🇦","EUR/GBP":"🇪🇺/🇬🇧","EUR/JPY":"🇪🇺/🇯🇵","GBP/JPY":"🇬🇧/🇯🇵","AUD/JPY":"🇦🇺/🇯🇵","EUR/AUD":"🇪🇺/🇦🇺","USD/CHF":"🇺🇸/🇨🇭","NZD/USD":"🇳🇿/🇺🇸","BTC/USD":"₿/🇺🇸","ETH/USD":"Ξ/🇺🇸"}
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    kb = [[InlineKeyboardButton("✅ বট চালু", callback_data="on")],[InlineKeyboardButton("⛔ বট বন্ধ", callback_data="off")]]
+    await update.message.reply_text("🔥 𝐐𝐔𝐎𝐓𝐄𝐗 𝐏𝐑𝐎 𝐒𝐈𝐆𝐍𝐀𝐋 𝐁𝐎𝐓\n\nপ্রো ট্রেডারদের মতো সব দেখে সিগন্যাল দিবে।\nবন্ধের দিনে সিগন্যাল না। দুর্বল মার্কেটে কম % এ সিগন্যাল দিবে।", reply_markup=InlineKeyboardMarkup(kb))
+
+async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query; await q.answer()
+    if q.data == "on": STATE["on"]=True; save(); await q.edit_message_text("✅ বট চালু হয়ে গেছে। প্রো নিয়মে সিগন্যাল আসবে।")
+    else: STATE["on"]=False; save(); await q.edit_message_text("⛔ বট বন্ধ হয়ে গেছে।")
+
+def fetch_df(ticker, period="1d", interval="1m"):
+    try:
+        df = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
+        if df is None or df.empty: return None
+        if isinstance(df.columns, pd.MultiIndex): df.columns = df.columns.get_level_values(0)
+        return df
+    except: return None
+
+def analyze(df):
+    close = df["Close"].dropna(); vol = df["Volume"].fillna(0) if "Volume" in df else pd.Series([0]*len(df))
+    if len(close) < 50: return None
+    ma20 = close.rolling(20).mean().iloc[-1]; ma50 = close.rolling(50).mean().iloc[-1]
+    price = close.iloc[-1]
+    rsi = 100 - (100/(1+ (close.diff().clip(lower=0).rolling(14).mean().iloc[-1] / (abs(close.diff().clip(upper=0).rolling(14).mean().iloc[-1])+1e-9))))
+    vol_avg = vol.tail(20).mean(); vol_now = vol.iloc[-1]
+    vol_score = min(100, (vol_now/(vol_avg+1e-9))*100) if vol_avg>0 else 50
+    trend = "CALL" if price > ma20 > ma50 else "PUT" if price < ma20 < ma50 else None
+    if trend is None:
+        # Trend না থাকলে দুর্বল সিগন্যাল হিসেবে দিবে, আটকাবে না
+        trend = "CALL" if price > ma20 else "PUT"
+        trend_score = 40
+    else:
+        trend_score = 80 if (trend=="CALL" and rsi>50 and rsi<70) or (trend=="PUT" and rsi<50 and rsi>30) else 55
+
+    pattern_score = 70 if abs(price-ma20)/price > 0.0005 else 45
+
+    # PRO: Support / Resistance - আটকাবে না, শুধু % কমায় দিবে
+    res_level = close.tail(50).max()
+    sup_level = close.tail(50).min()
+    sr_penalty = 0
+    sr_note = ""
+    if abs(price - res_level)/price < 0.0003 or abs(price - sup_level)/price < 0.0003:
+        sr_penalty = -15
+        sr_note = "⚠️ Support/Resistance এর কাছে"
+
+    # PRO: News - আটকাবে না, শুধু % কমায় দিবে
+    news_penalty = -10 if is_news_time() else 0
+
+    # PRO: Session
+    sess_bonus, sess_name = get_session_score()
+
+    # PRO: Flat Market - আটকাবে না, % কমায় দিবে
+    flat_penalty = -10 if abs(price-ma20)/price < 0.0002 else 0
+
+    base = int((pattern_score*0.4 + trend_score*0.35 + vol_score*0.25))
+    final = base + sess_bonus + sr_penalty + news_penalty + flat_penalty
+    final = max(30, min(95, final)) # ৩০% থেকে ৯৫% এর মধ্যে থাকবে
+    return {"dir": trend, "score": final, "rsi": round(float(rsi),1), "vol": int(vol_score), "session": sess_name, "sr_note": sr_note}
+
+async def job(context: ContextTypes.DEFAULT_TYPE):
+    if not STATE.get("on"): return
+    if not is_market_open(): return # বন্ধের দিনে সিগন্যাল না, এটাই একমাত্র ব্লক
+
+    best=None
+    for name, ticker in ASSETS.items():
+        df = fetch_df(ticker)
+        if df is None: continue
+        res = analyze(df)
+        if res is None: continue
+        if res["score"] < 30: continue # ৩০% এর নিচে হলে দিবে না, ৩০% হলেই দুর্বল সিগন্যাল দিবে
+        if best is None or res["score"] > best[1]["score"]:
+            best = (name, res)
+    if not best: return
+    last = context.bot_data.get("last", {})
+    if last.get(best[0]) and (datetime.now()-last[best[0]]).total_seconds() < 600: return
+    context.bot_data["last"] = {**last, best[0]: datetime.now()}
+    name, res = best
+    emoji = PAIR_EMOJI.get(name, "💱")
+    arrow = "🟢 CALL ⬆️" if res["dir"]=="CALL" else "🔴 PUT ⬇️"
+    t = now_dhaka()
+    # দুর্বল হলে লেখা দেখাবে
+    strength = "🔥 শক্তিশালী - প্রফিটের চান্স বেশি" if res["score"] >= 70 else "⚠️ দুর্বল - রিস্ক বেশি, কম Amount এ নিন" if res["score"] < 50 else "✅ মোটামুটি ভালো"
+    msg = f"🏆 𝐐𝐔𝐎𝐓𝐄𝐗 𝐏𝐑𝐎 𝐒𝐈𝐆𝐍𝐀𝐋 🏆\n\n{emoji} 𝐏𝐀𝐈𝐑: {name}\n{arrow}\n\n⏰ 𝐄𝐗𝐏𝐈𝐑𝐘: 1 𝐌𝐈𝐍𝐔𝐓𝐄\n📊 𝐀𝐂𝐂𝐔𝐑𝐀𝐂𝐘: {res['score']}%\n{strength}\n📈 𝐑𝐒𝐈: {res['rsi']} | 𝐕𝐎𝐋: {res['vol']}%\n🕐 𝐒𝐄𝐒𝐒𝐈𝐎𝐍: {res['session']}\n{res['sr_note']}\n🕐 𝐓𝐈𝐌𝐄: {t.strftime('%I:%M %p')} (Dhaka)\n\n⚠️ প্রো এনালাইসিস অনুযায়ী, পরের ১ মিনিটের ক্যান্ডেলে ট্রেড নিন।"
+    try: await context.bot.send_message(chat_id=BIN_ID, text=msg)
+    except Exception as e: print(e)
+
+async def main():
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(button))
+    jq = app.job_queue; jq.run_repeating(job, interval=120, first=10)
+    await app.run_polling()
+
 if __name__=="__main__":
- app=Application.builder().token(T).build()
- app.add_handler(CommandHandler("start",st));app.add_handler(CallbackQueryHandler(bt));app.job_queue.run_repeating(ck,interval=120,first=10);print("বট চালু...");app.run_polling()
+    asyncio.run(main())

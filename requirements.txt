@@ -1,8 +1,7 @@
-python-telegram-bot[job-queue]
-python-dotenv
-requests
-Flask
+python-telegram-bot
 yfinance
+Flask
 pandas
 numpy
 pytz
+requests

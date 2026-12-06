@@ -212,16 +212,18 @@ async def auto_loop(app):
             logging.error(f"Loop error: {e}")
             await asyncio.sleep(10)
 
-async def main():
+OKasync def post_init(app):
+    asyncio.create_task(auto_loop(app))
+
+def main():
     if not TOKEN:
         print("BOT_TOKEN নাই")
         return
     print("Bot is running...")
-    application = ApplicationBuilder().token(TOKEN).build()
+    application = ApplicationBuilder().token(TOKEN).post_init(post_init).build()
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CallbackQueryHandler(button))
-    asyncio.create_task(auto_loop(application))
-    await application.run_polling()
+    application.run_polling()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

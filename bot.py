@@ -1,7 +1,7 @@
-import asyncio, random, requests, pytz
+tinimport asyncio, random, requests, pytz
 from datetime import datetime, timedelta, timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes, JobQueue
+from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -95,7 +95,6 @@ def analyze(df):
     vol_score = min(100, (vol_now/(vol_avg+1e-9))*100) if vol_avg>0 else 50
     trend = "CALL" if price > ma20 > ma50 else "PUT" if price < ma20 < ma50 else None
     if trend is None:
-        # Trend না থাকলে দুর্বল সিগন্যাল হিসেবে দিবে, আটকাবে না
         trend = "CALL" if price > ma20 else "PUT"
         trend_score = 40
     else:
@@ -123,12 +122,12 @@ def analyze(df):
 
     base = int((pattern_score*0.4 + trend_score*0.35 + vol_score*0.25))
     final = base + sess_bonus + sr_penalty + news_penalty + flat_penalty
-    final = max(30, min(95, final)) # ৩০% থেকে ৯৫% এর মধ্যে থাকবে
+    final = max(30, min(95, final))
     return {"dir": trend, "score": final, "rsi": round(float(rsi),1), "vol": int(vol_score), "session": sess_name, "sr_note": sr_note}
 
 async def job(context: ContextTypes.DEFAULT_TYPE):
     if not STATE.get("on"): return
-    if not is_market_open(): return # বন্ধের দিনে সিগন্যাল না, এটাই একমাত্র ব্লক
+    if not is_market_open(): return
 
     best=None
     for name, ticker in ASSETS.items():
@@ -136,7 +135,7 @@ async def job(context: ContextTypes.DEFAULT_TYPE):
         if df is None: continue
         res = analyze(df)
         if res is None: continue
-        if res["score"] < 30: continue # ৩০% এর নিচে হলে দিবে না, ৩০% হলেই দুর্বল সিগন্যাল দিবে
+        if res["score"] < 30: continue
         if best is None or res["score"] > best[1]["score"]:
             best = (name, res)
     if not best: return
@@ -147,18 +146,18 @@ async def job(context: ContextTypes.DEFAULT_TYPE):
     emoji = PAIR_EMOJI.get(name, "💱")
     arrow = "🟢 CALL ⬆️" if res["dir"]=="CALL" else "🔴 PUT ⬇️"
     t = now_dhaka()
-    # দুর্বল হলে লেখা দেখাবে
     strength = "🔥 শক্তিশালী - প্রফিটের চান্স বেশি" if res["score"] >= 70 else "⚠️ দুর্বল - রিস্ক বেশি, কম Amount এ নিন" if res["score"] < 50 else "✅ মোটামুটি ভালো"
     msg = f"🏆 𝐐𝐔𝐎𝐓𝐄𝐗 𝐏𝐑𝐎 𝐒𝐈𝐆𝐍𝐀𝐋 🏆\n\n{emoji} 𝐏𝐀𝐈𝐑: {name}\n{arrow}\n\n⏰ 𝐄𝐗𝐏𝐈𝐑𝐘: 1 𝐌𝐈𝐍𝐔𝐓𝐄\n📊 𝐀𝐂𝐂𝐔𝐑𝐀𝐂𝐘: {res['score']}%\n{strength}\n📈 𝐑𝐒𝐈: {res['rsi']} | 𝐕𝐎𝐋: {res['vol']}%\n🕐 𝐒𝐄𝐒𝐒𝐈𝐎𝐍: {res['session']}\n{res['sr_note']}\n🕐 𝐓𝐈𝐌𝐄: {t.strftime('%I:%M %p')} (Dhaka)\n\n⚠️ প্রো এনালাইসিস অনুযায়ী, পরের ১ মিনিটের ক্যান্ডেলে ট্রেড নিন।"
     try: await context.bot.send_message(chat_id=BIN_ID, text=msg)
     except Exception as e: print(e)
 
-async def main():
+def main():
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CallbackQueryHandler(button))
     jq = app.job_queue; jq.run_repeating(job, interval=120, first=10)
-    await app.run_polling()
+    print("Bot is running...")
+    app.run_polling()
 
 if __name__=="__main__":
-    asyncio.run(main())
+    main()

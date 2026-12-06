@@ -212,7 +212,7 @@ async def auto_loop(app):
             logging.error(f"Loop error: {e}")
             await asyncio.sleep(10)
 
-OKasync def post_init(app):
+async def post_init(app):
     asyncio.create_task(auto_loop(app))
 
 def main():

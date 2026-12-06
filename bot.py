@@ -1,4 +1,4 @@
-tinimport asyncio, random, requests, pytz
+import asyncio, random, requests, pytz
 from datetime import datetime, timedelta, timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ApplicationBuilder, CommandHandler, CallbackQueryHandler, ContextTypes

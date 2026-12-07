@@ -7,6 +7,7 @@ from telegram.ext import ApplicationBuilder,CommandHandler,CallbackQueryHandler,
 import yfinance as yf
 import pandas as pd
 import numpy as np
+NL=chr(10)
 app=Flask(__name__)
 @app.route('/')
 def home():
@@ -119,7 +120,8 @@ def find_best():
 async def start(u,c):
  STATE["chat"]=u.effective_chat.id;STATE["on"]=True
  kb=[[InlineKeyboardButton("✅ বট চালু",callback_data="on"),InlineKeyboardButton("❌ বট বন্ধ",callback_data="off")]]
- await u.message.reply_text("👋 মনস্টার বট চালু আছে\nএখন থেকে সিগন্যাল এইখানেই আসবে",reply_markup=InlineKeyboardMarkup(kb))
+ txt="👋 মনস্টার বট চালু আছে"+NL+"এখন থেকে সিগন্যাল এইখানেই আসবে"
+ await u.message.reply_text(txt,reply_markup=InlineKeyboardMarkup(kb))
 async def test_cmd(u,c):
  STATE["chat"]=u.effective_chat.id
  await u.message.reply_text("টেস্ট করতেছি ভাই, পুরা মার্কেট দেখতেছি... ৩০ সেকেন্ড ওয়েট করো")
@@ -127,9 +129,14 @@ async def test_cmd(u,c):
  if not r:
   await u.message.reply_text("মার্কেট ডাটা পাই নাই, ২ মিনিট পর আবার /test দাও");return
  d="উপরে ⬆️" if r["direction"]=="up" else "নিচে ⬇️"
- risk_txt="\n⚠️ মার্কেট রিস্কি, সাবধানে" if r["risky"] else ""
- pat_txt=f"\nপ্যাটার্ন: {r['pattern']}" if r["pattern"] else ""
- await u.message.reply_text(f"⚠️ রেডি থাকো ভাই\nমার্কেট: {n}\n{d} যাবে\nপ্রফিটের সম্ভাবনা: {r['score']}%{pat_txt}{risk_txt}")
+ risk_txt=""
+ if r["risky"]:
+  risk_txt=NL+"⚠️ মার্কেট রিস্কি, সাবধানে"
+ pat_txt=""
+ if r["pattern"]:
+  pat_txt=NL+"প্যাটার্ন: "+r["pattern"]
+ msg="⚠️ রেডি থাকো ভাই"+NL+"মার্কেট: "+n+NL+d+" যাবে"+NL+"প্রফিটের সম্ভাবনা: "+str(r["score"])+"%"+pat_txt+risk_txt
+ await u.message.reply_text(msg)
 async def button(u,c):
  q=u.callback_query;await q.answer();STATE["chat"]=q.message.chat.id
  if q.data=="on": STATE["on"]=True
@@ -150,4 +157,26 @@ async def auto_loop(app):
    if not r: continue
    d="উপরে ⬆️" if r["direction"]=="up" else "নিচে ⬇️"
    STATE["last_min"]=mk;STATE["last_time"]=time.time()
-   risk_txt="\n⚠️
+   risk_txt=""
+   if r["risky"]:
+    risk_txt=NL+"⚠️ মার্কেট রিস্কি, সাবধানে"
+   pat_txt=""
+   if r["pattern"]:
+    pat_txt=NL+"প্যাটার্ন: "+r["pattern"]
+   msg1="⚠️ রেডি থাকো ভাই"+NL+"মার্কেট: "+n+NL+d+" যাবে"+NL+"প্রফিটের সম্ভাবনা: "+str(r["score"])+"%"+pat_txt+risk_txt
+   await app.bot.send_message(chat,msg1)
+   await asyncio.sleep(10)
+   msg2="✅ এখন ট্রেড নিন"+NL+"মার্কেট: "+n+NL+d+" চাপ দিন"+NL+"১ মিনিটের ট্রেড"
+   await app.bot.send_message(chat,msg2)
+  except Exception as e:
+   logging.error(e);await asyncio.sleep(30)
+async def post_init(app):
+ asyncio.create_task(auto_loop(app))
+def main():
+ if not TOKEN:
+  print("BOT_TOKEN নাই");return
+ print("Bot is running...")
+ a=ApplicationBuilder().token(TOKEN).post_init(post_init).build()
+ a.add_handler(CommandHandler("start",start));a.add_handler(CommandHandler("test",test_cmd));a.add_handler(CallbackQueryHandler(button));a.run_polling()
+if __name__=="__main__":
+ main()

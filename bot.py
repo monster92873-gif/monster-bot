@@ -44,6 +44,7 @@ STATE["wins"] = 0
 STATE["losses"] = 0
 STATE["consecutive_loss"] = 0
 STATE["stopped_today"] = False
+STATE["chat_id"] = 0
 
 MARKETS = {}
 MARKETS["EUR/USD"] = "EURUSD=X"
@@ -60,6 +61,11 @@ NEWS_HOURS.append((13, 30))
 NEWS_HOURS.append((14, 30))
 NEWS_HOURS.append((18, 30))
 NEWS_HOURS.append((19, 30))
+
+def get_chat():
+    if STATE["chat_id"] != 0:
+        return STATE["chat_id"]
+    return ADMIN_ID
 
 def analyze(symbol):
     try:
@@ -180,6 +186,9 @@ def find_best():
     return best_name, best
 
 async def start(update, context):
+    STATE["chat_id"] = update.effective_chat.id
+    STATE["on"] = True
+    STATE["stopped_today"] = False
     kb = []
     row = []
     row.append(
@@ -195,19 +204,39 @@ async def start(update, context):
         )
     )
     kb.append(row)
-    if STATE["on"]:
-        st = "চালু"
-    else:
-        st = "বন্ধ"
-    txt = "👋 মনস্টার বট চালু আছে\nস্ট্যাটাস: " + st
+    txt = "👋 মনস্টার বট চালু আছে\n"
+    txt = txt + "এখন থেকে সিগন্যাল এইখানেই আসবে"
     await update.message.reply_text(
         txt,
         reply_markup=InlineKeyboardMarkup(kb)
     )
 
+async def test_cmd(update, context):
+    STATE["chat_id"] = update.effective_chat.id
+    await update.message.reply_text(
+        "টেস্ট করতেছি ভাই, ২০ সেকেন্ড ওয়েট করো..."
+    )
+    name, res = find_best()
+    if not res:
+        await update.message.reply_text(
+            "মার্কেট ডাটা পাই নাই, আবার /test দাও"
+        )
+        return
+    if res["direction"] == "up":
+        d = "উপরে ⬆️"
+    else:
+        d = "নিচে ⬇️"
+    msg = "⚠️ রেডি থাকো ভাই\n"
+    msg = msg + "মার্কেট: " + name + "\n"
+    msg = msg + d + " যাবে\n"
+    msg = msg + "প্রফিটের সম্ভাবনা: "
+    msg = msg + str(res["score"]) + "%"
+    await update.message.reply_text(msg)
+
 async def button(update, context):
     q = update.callback_query
     await q.answer()
+    STATE["chat_id"] = q.message.chat.id
     if q.data == "on":
         STATE["on"] = True
         STATE["stopped_today"] = False
@@ -234,24 +263,24 @@ async def auto_loop(app):
                     is_news = True
             if is_news:
                 continue
+            chat = get_chat()
+            if chat == 0:
+                continue
             if now.hour == 23 and now.minute == 59:
                 if STATE["wins"] + STATE["losses"] > 0:
-                    if ADMIN_ID:
-                        msg = "📊 আজকের রিপোর্ট\n"
-                        msg = msg + "জিতছে: " + str(STATE["wins"]) + "টা\n"
-                        msg = msg + "হারছে: " + str(STATE["losses"]) + "টা"
-                        await app.bot.send_message(ADMIN_ID, msg)
-                        STATE["wins"] = 0
-                        STATE["losses"] = 0
-                    await asyncio.sleep(60)
-                    continue
+                    msg = "📊 আজকের রিপোর্ট\n"
+                    msg = msg + "জিতছে: " + str(STATE["wins"]) + "টা\n"
+                    msg = msg + "হারছে: " + str(STATE["losses"]) + "টা"
+                    await app.bot.send_message(chat, msg)
+                    STATE["wins"] = 0
+                    STATE["losses"] = 0
+                await asyncio.sleep(60)
+                continue
             if not STATE["on"]:
                 continue
             if STATE["stopped_today"]:
                 continue
             if not STATE["auto"]:
-                continue
-            if ADMIN_ID == 0:
                 continue
             now_ts = time.time()
             if now_ts - STATE["last_signal_time"] < 180:
@@ -276,13 +305,13 @@ async def auto_loop(app):
             msg1 = msg1 + direction_bangla + " যাবে\n"
             msg1 = msg1 + "প্রফিটের সম্ভাবনা: "
             msg1 = msg1 + str(res["score"]) + "%"
-            await app.bot.send_message(ADMIN_ID, msg1)
+            await app.bot.send_message(chat, msg1)
             await asyncio.sleep(10)
             msg2 = "✅ এখন ট্রেড নিন\n"
             msg2 = msg2 + "মার্কেট: " + name + "\n"
             msg2 = msg2 + direction_bangla + " চাপ দিন\n"
             msg2 = msg2 + "১ মিনিটের ট্রেড"
-            await app.bot.send_message(ADMIN_ID, msg2)
+            await app.bot.send_message(chat, msg2)
             entry = res["price"]
             await asyncio.sleep(60)
             df2 = yf.download(
@@ -303,20 +332,20 @@ async def auto_loop(app):
                     msgw = "🎉 জিতছো ভাই\n"
                     msgw = msgw + "মার্কেট: " + name + "\n"
                     msgw = msgw + "রেজাল্ট: WIN ✅"
-                    await app.bot.send_message(ADMIN_ID, msgw)
+                    await app.bot.send_message(chat, msgw)
                 else:
                     STATE["losses"] = STATE["losses"] + 1
                     STATE["consecutive_loss"] = STATE["consecutive_loss"] + 1
                     msgl = "😔 হারছো ভাই\n"
                     msgl = msgl + "মার্কেট: " + name + "\n"
                     msgl = msgl + "রেজাল্ট: LOSS ❌"
-                    await app.bot.send_message(ADMIN_ID, msgl)
+                    await app.bot.send_message(chat, msgl)
                     if STATE["consecutive_loss"] >= 3:
                         STATE["stopped_today"] = True
                         msgstop = "⛔ ভাই আজকে আর ট্রেড নিও না, "
                         msgstop = msgstop + "পরপর ৩টা হারছো। "
                         msgstop = msgstop + "বট নিজে বন্ধ হয়ে গেলো।"
-                        await app.bot.send_message(ADMIN_ID, msgstop)
+                        await app.bot.send_message(chat, msgstop)
         except Exception as e:
             logging.error(e)
             await asyncio.sleep(10)
@@ -334,6 +363,7 @@ def main():
     application = application.post_init(post_init)
     application = application.build()
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("test", test_cmd))
     application.add_handler(CallbackQueryHandler(button))
     application.run_polling()
 

@@ -6,6 +6,7 @@ from telegram import InlineKeyboardButton,InlineKeyboardMarkup,Update
 from telegram.ext import ApplicationBuilder,CommandHandler,CallbackQueryHandler,ContextTypes
 import yfinance as yf
 import pandas as pd
+import numpy as np
 app=Flask(__name__)
 @app.route('/')
 def home():
@@ -16,9 +17,8 @@ threading.Thread(target=run_web,daemon=True).start()
 TOKEN=os.getenv("BOT_TOKEN","").strip()
 ADMIN_ID=int(os.getenv("ADMIN_ID","0") or 0)
 logging.basicConfig(level=logging.INFO)
-STATE={"on":True,"auto":True,"last_min":"","last_time":0,"wins":0,"losses":0,"closs":0,"stopped":False,"chat":0}
+STATE={"on":True,"last_min":"","last_time":0,"chat":0}
 MARKETS={"EUR/USD":"EURUSD=X","GBP/USD":"GBPUSD=X","USD/JPY":"USDJPY=X","AUD/USD":"AUDUSD=X","USD/CAD":"USDCAD=X","GBP/JPY":"GBPJPY=X","EUR/GBP":"EURGBP=X","USD/CHF":"USDCHF=X"}
-NEWS=[(13,30),(14,30),(18,30),(19,30)]
 def get_chat():
  return STATE["chat"] if STATE["chat"]!=0 else ADMIN_ID
 def S(x):
@@ -28,23 +28,126 @@ def analyze(sym):
   df=yf.download(sym,period="1d",interval="1m",progress=False,auto_adjust=False)
   if df is None or len(df)<100:
    return None
-  close=S(df['Close']);high=S(df['High']);low=S(df['Low'])
+  close=S(df['Close']);high=S(df['High']);low=S(df['Low']);open_=S(df['Open']);vol=S(df['Volume'])
   e9=close.ewm(span=9).mean();e21=close.ewm(span=21).mean();e50=close.ewm(span=50).mean()
   d=close.diff();g=d.clip(lower=0).rolling(14).mean();l=-d.clip(upper=0).rolling(14).mean()
   rsi=100-(100/(1+(g/(l+0.000001))))
   m=close.ewm(span=12).mean()-close.ewm(span=26).mean();ms=m.ewm(span=9).mean()
-  last=float(close.iloc[-1]);ph=float(high.iloc[-11:-1].max());pl=float(low.iloc[-11:-1].min())
-  score=30;rv=float(rsi.iloc[-1]);mv=float(m.iloc[-1]);msv=float(ms.iloc[-1]);md=abs(mv-msv)
+  ma20=close.rolling(20).mean();std20=close.rolling(20).std()
+  up=ma20+2*std20;dn=ma20-2*std20
+  avg_vol=float(vol.iloc[-20:].mean());cur_vol=float(vol.iloc[-1])
+  vol_ok=cur_vol>avg_vol
+  sup=float(low.iloc[-50:].min());res=float(high.iloc[-50:].max())
+  last=float(close.iloc[-1])
+  o0=float(open_.iloc[-1]);c0=float(close.iloc[-1]);h0=float(high.iloc[-1]);l0=float(low.iloc[-1])
+  o1=float(open_.iloc[-2]);c1=float(close.iloc[-2])
+  body=abs(c0-o0);upper=h0-max(c0,o0);lower=min(c0,o0)-l0
+  pattern="";pat_score=0;pat_dir=""
+  if c0>o0 and c1<o1 and c0>=o1 and o0<=c1:
+   pattern="Bullish Engulfing";pat_score=18;pat_dir="up"
+  elif c0<o0 and c1>o1 and c0<=o1 and o0>=c1:
+   pattern="Bearish Engulfing";pat_score=18;pat_dir="down"
+  elif lower>body*2 and upper<body*0.5 and c0>o0:
+   pattern="Hammer";pat_score=15;pat_dir="up"
+  elif upper>body*2 and lower<body*0.5 and c0<o0:
+   pattern="Shooting Star";pat_score=15;pat_dir="down"
+  elif body<=(h0-l0)*0.1:
+   pattern="Doji";pat_score=-5;pat_dir=""
+  elif lower>body*2.5 and c0>o0:
+   pattern="Pin Bar";pat_score=12;pat_dir="up"
+  elif upper>body*2.5 and c0<o0:
+   pattern="Pin Bar";pat_score=12;pat_dir="down"
   if e9.iloc[-1]>e21.iloc[-1]>e50.iloc[-1]:
-   dr="up";score+=15
+   trend="up";trend_score=15
   elif e9.iloc[-1]<e21.iloc[-1]<e50.iloc[-1]:
-   dr="down";score+=15
+   trend="down";trend_score=15
   else:
-   dr="up" if close.iloc[-1]>close.iloc[-2] else "down";score+=2
-  if dr=="up":
+   trend="up" if c0>float(close.iloc[-2]) else "down";trend_score=2
+  if pat_dir!="":
+   direction=pat_dir
+  else:
+   direction=trend
+  score=20
+  score+=pat_score
+  if direction==trend:
+   score+=trend_score
+  else:
+   score-=8
+  rv=float(rsi.iloc[-1])
+  if direction=="up":
    if 55<rv<68: score+=12
    elif 50<rv<=55: score+=5
-   elif rv>=70: score+=2
-   else: score-=5
+   elif rv>=72: score-=10
+   elif rv<45: score-=10
+  else:
+   if 32<rv<45: score+=12
+   elif 45<=rv<50: score+=5
+   elif rv<=28: score-=10
+   elif rv>55: score-=10
+  mv=float(m.iloc[-1]);msv=float(ms.iloc[-1]);md=abs(mv-msv)
+  if direction=="up":
    if mv>msv: score+=10+min(8,int(md*1000))
-   else
+   else: score-=10
+  else:
+   if mv<msv: score+=10+min(8,int(md*1000))
+   else: score-=10
+  if direction=="up" and last<=float(dn.iloc[-1])*1.001: score+=10
+  if direction=="down" and last>=float(up.iloc[-1])*0.999: score+=10
+  if direction=="up" and last>=float(up.iloc[-1]): score-=8
+  if direction=="down" and last<=float(dn.iloc[-1]): score-=8
+  if direction=="up" and abs(last-sup)/last<0.0005: score+=10
+  if direction=="down" and abs(last-res)/last<0.0005: score+=10
+  if vol_ok: score+=5
+  else: score-=5
+  atr=(float(high.iloc[-20:].max())-float(low.iloc[-20:].min()))/last*100
+  risky=False
+  if atr<0.03: score-=15;risky=True
+  elif atr<0.05: score-=8;risky=True
+  elif atr>0.12: score+=5
+  if pattern=="Doji": risky=True
+  score=max(25,min(95,int(score)))
+  return {"direction":direction,"score":score,"price":last,"pattern":pattern,"risky":risky}
+ except Exception as e:
+  logging.error(e);return None
+def find_best():
+ best=None;bn=""
+ for n,s in MARKETS.items():
+  r=analyze(s);time.sleep(1)
+  if r and (best is None or r["score"]>best["score"]):
+   best=r;bn=n
+ return bn,best
+async def start(u,c):
+ STATE["chat"]=u.effective_chat.id;STATE["on"]=True
+ kb=[[InlineKeyboardButton("✅ বট চালু",callback_data="on"),InlineKeyboardButton("❌ বট বন্ধ",callback_data="off")]]
+ await u.message.reply_text("👋 মনস্টার বট চালু আছে\nএখন থেকে সিগন্যাল এইখানেই আসবে",reply_markup=InlineKeyboardMarkup(kb))
+async def test_cmd(u,c):
+ STATE["chat"]=u.effective_chat.id
+ await u.message.reply_text("টেস্ট করতেছি ভাই, পুরা মার্কেট দেখতেছি... ৩০ সেকেন্ড ওয়েট করো")
+ n,r=find_best()
+ if not r:
+  await u.message.reply_text("মার্কেট ডাটা পাই নাই, ২ মিনিট পর আবার /test দাও");return
+ d="উপরে ⬆️" if r["direction"]=="up" else "নিচে ⬇️"
+ risk_txt="\n⚠️ মার্কেট রিস্কি, সাবধানে" if r["risky"] else ""
+ pat_txt=f"\nপ্যাটার্ন: {r['pattern']}" if r["pattern"] else ""
+ await u.message.reply_text(f"⚠️ রেডি থাকো ভাই\nমার্কেট: {n}\n{d} যাবে\nপ্রফিটের সম্ভাবনা: {r['score']}%{pat_txt}{risk_txt}")
+async def button(u,c):
+ q=u.callback_query;await q.answer();STATE["chat"]=q.message.chat.id
+ if q.data=="on": STATE["on"]=True
+ if q.data=="off": STATE["on"]=False
+ await q.edit_message_text("হইছে ভাই। বট এখন: "+("চালু" if STATE["on"] else "বন্ধ"))
+async def auto_loop(app):
+ while True:
+  try:
+   await asyncio.sleep(15)
+   now=datetime.now(pytz.timezone('Asia/Dhaka'))
+   chat=get_chat()
+   if chat==0: continue
+   if not STATE["on"]: continue
+   if time.time()-STATE["last_time"]<120: continue
+   mk=now.strftime("%H:%M")
+   if mk==STATE["last_min"]: continue
+   n,r=find_best()
+   if not r: continue
+   d="উপরে ⬆️" if r["direction"]=="up" else "নিচে ⬇️"
+   STATE["last_min"]=mk;STATE["last_time"]=time.time()
+   risk_txt="\n⚠️
